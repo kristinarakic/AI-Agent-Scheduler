@@ -7,6 +7,7 @@ Ovde nema LLM-a ni LangGraph-a, samo SQL i obična logika.
 Zato sve ovde može da se testira bez API ključa.
 """
 import sqlite3
+from contextlib import closing
 from datetime import date, datetime, timedelta
 
 import config
@@ -100,8 +101,7 @@ def today() -> date:
 
 def parse_time(s: str) -> datetime:
     """'2026-12-15T17:00' -> datetime"""
-    return datetime.fromisoformat(s)
-
+    return datetime.strptime(s, "%Y-%m-%dT%H:%M")
 
 def format_time(dt: datetime) -> str:
     """datetime -> '2026-12-15T17:00' (bez sekundi, da bi poređenje bilo prosto)"""
@@ -188,6 +188,8 @@ def check_slot(con, hairdresser_id: str, start: str, service_code: str) -> dict:
         return {"status": "service_not_offered"}
 
     begin = parse_time(start)
+    if begin.minute % config.SLOT_MINUTES != 0:
+        return {"status": "not_on_grid"}   # npr. 18:07
     end = begin + timedelta(minutes=s["duration_min"])
     if begin.date() <= today():            # zakazujemo najranije za sutra
         return {"status": "in_past"}
@@ -230,3 +232,15 @@ def free_slots(con, service_code: str, day: date, hairdresser_id: str | None = N
 
     result.sort(key=lambda r: (r["start"], r["hairdresser_id"]))
     return result[:limit]
+
+# ---------------------------------------------------------------------------
+# Evidencija grešaka
+# ---------------------------------------------------------------------------
+def log_error(thread_id: str, node: str, kind: str, detail: str):
+    """Upisuje jednu grešku u tabelu errors."""
+    with closing(connect()) as con:
+        con.execute(
+            "INSERT INTO errors (at, thread_id, node, kind, detail) VALUES (?, ?, ?, ?, ?)",
+            (datetime.now().isoformat(timespec="seconds"), thread_id, node, kind, detail),
+        )
+        con.commit()

@@ -3,6 +3,7 @@
 U koraku 0 ovde su samo putanje do baze i "današnji" datum.
 U koraku 1 ovde dodajemo klasu Limits (granice za guard).
 """
+from dataclasses import dataclass
 from pathlib import Path
 
 # Folder u kome je ovaj fajl = koren projekta
@@ -19,3 +20,13 @@ TODAY = "2026-12-14"   # ponedeljak
 
 # Termini počinju na svakih 15 minuta (09:00, 09:15, 09:30 ...)
 SLOT_MINUTES = 15
+
+@dataclass(frozen=True)
+class Limits:
+    """Granice koje proverava guard"""
+    max_steps: int = 8            # najviše poziva modela
+    time_budget_s: float = 60.0   # ukupno vreme rada na jednom zahtevu
+    call_timeout_s: float = 20.0  # vreme za jedan poziv modela
+    token_budget: int = 15_000    # najviše potrošenih tokena
+    max_repeats: int = 2          # isti uspešan poziv alata najviše 2 puta
+    max_failures: int = 3         # neuspeha zaredom

@@ -8,8 +8,7 @@ from datetime import date
 import pytest
 
 import config
-from domain import db, seed
-
+from domain import db, seed, tools
 
 @pytest.fixture
 def con(tmp_path, monkeypatch):
@@ -49,3 +48,15 @@ def test_free_slots_after(con):
     slots = db.free_slots(con, "haircut", date(2026, 12, 15), after="17:00")
     assert slots and all(s["start"] >= "2026-12-15T17:00" for s in slots)
     assert {"hairdresser_id": "ana", "hairdresser": "Ana", "start": "2026-12-15T17:00"} not in slots
+
+    
+def test_bad_time_formats(con):
+    ask = {"hairdresser_id": "ana", "service": "haircut"}
+    assert tools.check_slot.invoke({**ask, "start": "2026-12-16T12:00+01:00"})["status"] == "bad_format"
+    assert tools.check_slot.invoke({**ask, "start": "2026-12-15T18:07"})["status"] == "not_on_grid"
+
+
+def test_free_slots_accepts_short_time(con):
+    ask = {"service": "haircut", "day": "2026-12-16"}
+    short = tools.free_slots.invoke({**ask, "after": "9:00"})
+    assert short and short == tools.free_slots.invoke({**ask, "after": "09:00"})

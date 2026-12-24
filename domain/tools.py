@@ -15,8 +15,7 @@ iza ključa operacije. Tako agentska petlja može da ponovi poziv bez rizika
 da napravi dupli termin.
 """
 from contextlib import closing
-from datetime import date
-
+from datetime import date, datetime
 from langchain_core.tools import tool
 
 from domain import db
@@ -57,6 +56,11 @@ def free_slots(service: str, day: str, hairdresser_id: str | None = None,
             d = date.fromisoformat(day)
         except ValueError:
             return {"error": f"Day '{day}' is not in YYYY-MM-DD format."}
+        if after:
+            try:
+                after = datetime.strptime(after, "%H:%M").strftime("%H:%M")   # '9:00' -> '09:00'
+            except ValueError:
+                return {"error": f"Time '{after}' is not in HH:MM format."}
         return db.free_slots(con, service, d, hairdresser_id, after)
 
 
@@ -65,7 +69,8 @@ def check_slot(hairdresser_id: str, start: str, service: str) -> dict:
     """Check whether a hairdresser can take a service starting at 'start'.
     start: 'YYYY-MM-DDTHH:MM', e.g. '2026-12-15T17:30'.
     Returns status: free, busy, outside_hours, day_off, service_not_offered,
-    in_past, unknown_hairdresser or unknown_service."""
+    in_past, not_on_grid (starts must be on a 15 min step), unknown_hairdresser
+    or unknown_service."""
     with closing(db.connect()) as con:
         try:
             return db.check_slot(con, hairdresser_id, start, service)

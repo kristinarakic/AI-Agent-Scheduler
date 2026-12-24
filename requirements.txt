@@ -3,6 +3,7 @@ langchain-core>=1.0
 # Korak 1 i dalje (instaliraj već sada, da ne zaboraviš)
 langchain>=1.0
 langchain-openai>=1.0
+langchain-groq
 langgraph>=1.0
 # Korak 4 (checkpointing u SQLite)
 langgraph-checkpoint-sqlite
