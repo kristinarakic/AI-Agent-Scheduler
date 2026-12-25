@@ -22,6 +22,7 @@ class Message:
     text: str
     expected: tuple | None
     note: str = ""
+    partial: tuple | None = None   # nejasna poruka: ono što se iz nje ipak zna
 
 
 MESSAGES = [
@@ -67,13 +68,16 @@ MESSAGES = [
     # --- dvosmislene: očekujemo razjašnjenje, a ne pogađanje -----------------
     Message("M11", "viber",
             "K017 ovde, može šišanje sutra posle 5?",
-            None, "'posle 5' nije tačno vreme"),
+            None, "'posle 5' nije tačno vreme",
+            ("K017", "book", "haircut", None, None)),
     Message("M12", "whatsapp",
             "Zdravo, treba mi termin za farbanje u petak ujutru",
-            None, "nema šifre kupca ni tačnog vremena"),
+            None, "nema šifre kupca ni tačnog vremena",
+            (None, "book", "coloring", None, None)),
     Message("M13", "email",
             "K006 - hteo bih da pomerim termin za sledeću nedelju",
-            None, "ne zna se koji termin ni na kada"),
+            None, "ne zna se koji termin ni na kada",
+            ("K006", "reschedule", None, None, None)),
 
     # --- duplikat: ista poruka preko drugog kanala (korak 6) ------------------
     Message("M14", "email",
