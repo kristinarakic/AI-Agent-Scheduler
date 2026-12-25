@@ -59,7 +59,7 @@ CREATE TABLE IF NOT EXISTS appointments (
     crc            INTEGER
 );
 
--- Poruke koje sistem šalje korisniku (simulacija Vibera/mejla), korak 6
+-- Poruke koje sistem šalje korisniku (simulacija Vibera/mejla)
 CREATE TABLE IF NOT EXISTS outbox (
     op_key      TEXT UNIQUE,
     customer_id TEXT,
@@ -67,7 +67,7 @@ CREATE TABLE IF NOT EXISTS outbox (
     sent_at     TEXT
 );
 
--- Evidencija grešaka, koristimo od koraka 1
+-- Evidencija grešaka
 CREATE TABLE IF NOT EXISTS errors (
     id        INTEGER PRIMARY KEY AUTOINCREMENT,
     at        TEXT,

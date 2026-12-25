@@ -2,7 +2,7 @@
 
 Svaki alat je obična Python funkcija sa dekoratorom @tool.
 @tool od imena, docstring-a i tipova parametara pravi JSON opis
-koji se šalje modelu (V00, slajd 11). Model iz tog opisa zna:
+koji se šalje modelu. Model iz tog opisa zna:
   - kako se alat zove,
   - čemu služi (docstring!),
   - koje parametre prima.

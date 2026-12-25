@@ -30,3 +30,11 @@ class Limits:
     token_budget: int = 15_000    # najviše potrošenih tokena
     max_repeats: int = 2          # isti uspešan poziv alata najviše 2 puta
     max_failures: int = 3         # neuspeha zaredom
+
+
+@dataclass(frozen=True)
+class VoteLimits:
+    """Granice za glasanje tri verzije."""
+    call_timeout_s: float = 20.0  # vreme za odgovor jedne verzije
+    token_budget: int = 10_000    # tokeni svih verzija zajedno
+    quorum: int = 2               # najmanje toliko verzija mora da odgovori
