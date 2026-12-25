@@ -6,6 +6,7 @@ MockLLM  - simulirani model: bez API ključa, sa namernim greškama
 RealLLM  - pravi model preko LangChain-a
 """
 import json
+import asyncio
 import random
 from dataclasses import dataclass, field
 
@@ -39,9 +40,9 @@ class MockLLM:
         self.p_loop = p_loop
         self.p_wrong_answer = p_wrong_answer
 
-    def complete(self, request: dict, history: list) -> Step:
+    async def complete(self, request: dict, history: list) -> Step:
         if self.rng.random() < self.p_timeout:
-            raise TimeoutError("model nije odgovorio na vreme")
+            await asyncio.Event().wait()  # visi zauvek; prekida ga planer
         if self.rng.random() < self.p_error:
             raise LLMError("model je preopterećen")
 
@@ -103,8 +104,8 @@ class RealLLM:
         chat = init_chat_model(model, timeout=limits.call_timeout_s, max_retries=0)
         self.chat = chat.bind_tools(ALL_TOOLS)
 
-    def complete(self, request: dict, history: list) -> Step:
-        reply = self.chat.invoke(self._messages(request, history))
+    async def complete(self, request: dict, history: list) -> Step:
+        reply = await self.chat.ainvoke(self._messages(request, history))
         tokens = (reply.usage_metadata or {}).get("total_tokens", 0)
         if reply.tool_calls:
             call = reply.tool_calls[0]          # jedan alat po koraku

@@ -8,6 +8,7 @@ Izdvajanje iz teksta poruke dolazi u koraku 2, pa ovde zahtev pravimo
 od očekivanog odgovora iz messages.py.
 """
 import argparse
+import asyncio
 
 import config
 from agent.llm import MockLLM, RealLLM
@@ -24,17 +25,27 @@ if not config.DOMAIN_DB.exists():
     raise SystemExit("Nema baze. Prvo pokreni: py -m domain.seed")
 
 if options.model:
-    llm = RealLLM(options.model, config.Limits())
-elif options.faults:
-    llm = MockLLM(options.seed, p_timeout=0.15, p_error=0.15, p_loop=0.15, p_wrong_answer=0.1)
+    limits = config.Limits()
 else:
-    llm = MockLLM()
+    limits = config.Limits(call_timeout_s=0.5)     # Mock odgovara odmah, ne čekamo 20 s
 
-for m in MESSAGES:
+
+def make_llm(i):
+    """Nov model za svaku poruku, da greška u jednoj ne utiče na ostale."""
+    if options.model:
+        return RealLLM(options.model, limits)
+    if options.faults:
+        return MockLLM(options.seed + 10 * i, p_timeout=0.15, p_error=0.15,
+                       p_loop=0.15, p_wrong_answer=0.1)
+    return MockLLM()
+
+
+for i, m in enumerate(MESSAGES):
     if m.expected is None or m.expected[1] == "cancel":   # otkazivanje ne traži termin
         continue
     _, action, service, start, _ = m.expected
-    out = run_planner(llm, m.id, {"action": action, "service": service, "start": start})
+    request = {"action": action, "service": service, "start": start}
+    out = asyncio.run(run_planner(make_llm(i), m.id, request, limits))
 
     print(f"\n{m.id} {service} {start}")
     for h in out["history"]:

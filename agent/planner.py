@@ -4,6 +4,7 @@
 
 model i tools samo rade i beleže. Jedino guard odlučuje da li se nastavlja.
 """
+import asyncio
 import time
 from typing import Literal, TypedDict
 
@@ -76,6 +77,10 @@ def build_planner(llm, limits=None):
         return {"failures": state["failures"] + 1,
                 "detected_errors": state["detected_errors"] + 1}
 
+    def call_timeout(state) -> float:
+        """Jedan poziv ne sme da traje duže od preostalog vremena za ceo zahtev."""
+        return min(limits.call_timeout_s, limits.time_budget_s - state["elapsed_s"])
+
     def guard(state):
         decision = state["decision"]
         repeats = sum(h["ok"] and h["tool"] == decision["tool"] and h["args"] == decision["args"]
@@ -100,11 +105,11 @@ def build_planner(llm, limits=None):
             db.log_error(state["thread_id"], "guard", status, f"koraka: {state['steps']}")
         return {"status": status}
 
-    def model(state):
+    async def model(state):
         begin = time.monotonic()
         update = {"steps": state["steps"] + 1}
         try:
-            step = llm.complete(state["request"], state["history"])
+            step = await asyncio.wait_for(llm.complete(state["request"], state["history"]), call_timeout(state))
             update["tokens"] = state["tokens"] + step.tokens
             if step.tool:
                 update["decision"] = {"tool": step.tool, "args": step.args}
@@ -117,20 +122,20 @@ def build_planner(llm, limits=None):
         update["elapsed_s"] = state["elapsed_s"] + time.monotonic() - begin
         return update
 
-    def tools(state):
+    async def tools(state):
         begin = time.monotonic()
         name, args = state["decision"]["tool"], state["decision"]["args"]
         update = {"decision": None}
         try:
             if name not in TOOLS:
                 raise ValueError(f"Unknown tool '{name}'")
-            result = TOOLS[name].invoke(args)
+            result = await asyncio.wait_for(TOOLS[name].ainvoke(args), call_timeout(state))
             if isinstance(result, dict) and "error" in result:
                 raise ValueError(result["error"])
             ok = True
             update["failures"] = 0              # napredak: brojač ide na nulu
         except Exception as e:                  # greška ne ruši graf, model je vidi
-            ok, result = False, {"error": str(e)}
+            ok, result = False, {"error": str(e) or "call timeout"}
             update |= failed(state, "tools", type(e).__name__, f"{name}: {e}")
         update["history"] = state["history"] + [
             {"tool": name, "args": args, "ok": ok, "result": result}]
@@ -153,8 +158,7 @@ def build_planner(llm, limits=None):
     return graph.compile()
 
 
-def run_planner(llm, thread_id: str, request: dict, limits=None) -> PlannerState:
+async def run_planner(llm, thread_id: str, request: dict, limits=None) -> PlannerState:
     limits = limits or config.Limits()
     # recursion_limit je samo rezerva: naš guard mora da stane pre njega
-    return build_planner(llm, limits).invoke(
-        initial_state(thread_id, request), {"recursion_limit": 4 * limits.max_steps + 10})
+    return await build_planner(llm, limits).ainvoke(initial_state(thread_id, request), {"recursion_limit": 4 * limits.max_steps + 10})
