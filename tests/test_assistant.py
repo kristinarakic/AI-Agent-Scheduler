@@ -31,8 +31,8 @@ def test_clear_message_gets_proposal():
 
 
 def test_unclear_message_does_not_reach_planner():
-    out = run("M11")                                      # "posle 5"
-    assert (out["status"], out["missing"]) == ("incomplete", ["start"])
+    out = run("M12")                                      # nema ni klijenta ni vremena
+    assert (out["status"], out["missing"]) == ("incomplete", ["customer_id", "start"])
     assert out["proposal"] is None
 
 
@@ -91,3 +91,48 @@ def test_busy_wanted_hairdresser_gives_only_their_slots():
     proposal = run("M15")["proposal"]
     assert proposal["status"] == "unavailable"
     assert {a["hairdresser_id"] for a in proposal["alternatives"]} == {"jelena"}
+
+
+# --- ponuda termina --------------------------------------------------------
+def make_busy(hairdresser_id, start, end):
+    con = db.connect()
+    con.execute("""INSERT INTO appointments (customer_id, hairdresser_id, service, start_at, end_at)
+                   VALUES ('K001', ?, 'haircut', ?, ?)""", (hairdresser_id, start, end))
+    con.commit()
+    con.close()
+
+
+def offered(out):
+    return {o["hairdresser_id"] for o in out["options"]}
+
+
+def test_after_five_offers_slots():
+    out = run("M11")                                      # "posle 5", bilo koji frizer
+    assert (out["status"], out["proposal"]) == ("offer", None)
+    assert out["options"] and all(o["start"] >= "2026-12-15T17:00" for o in out["options"])
+
+
+def test_wanted_hairdresser_is_offered_first():
+    out = run("M17")                                      # "kod Jelene sutra posle 5"
+    assert (out["status"], offered(out)) == ("offer", {"jelena"})
+
+
+def test_others_are_offered_when_wanted_is_full():
+    make_busy("jelena", "2026-12-15T12:00", "2026-12-15T20:00")
+    out = run("M17")
+    assert out["status"] == "offer"
+    assert offered(out) and "jelena" not in offered(out)
+
+
+def test_busy_time_leads_to_offer():
+    make_busy("jelena", "2026-12-17T12:00", "2026-12-17T12:30")
+    out = run("M15")                                      # "kod Jelene u četvrtak u 12h"
+    assert (out["status"], offered(out)) == ("offer", {"jelena"})
+    assert out["options"][0]["start"] == "2026-12-17T12:30"
+
+
+def test_no_slots_at_all():
+    for hairdresser_id in ("ana", "marko", "jelena"):
+        make_busy(hairdresser_id, "2026-12-15T09:00", "2026-12-15T21:00")
+    out = run("M17")
+    assert (out["status"], out["options"]) == ("no_slots", [])

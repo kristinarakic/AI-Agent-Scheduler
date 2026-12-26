@@ -1,10 +1,9 @@
 """N-version: tri različite verzije čitaju istu poruku, a voter bira većinu.
 
-    START -+-> version_0 -+
-           +-> version_1 -+-> voter -> guard -> END
-           +-> version_2 -+
+    START --> version_0 + version_1 + version_2 --> voter -> guard -> END
 
 voter samo broji glasove. guard odlučuje da li se rezultat prihvata.
+Guard prihvata rezultat samo ako je odgovorilo dovoljno modela, ako se slažu i ako ništa ne nedostaje.
 """
 import asyncio
 import operator
@@ -55,7 +54,6 @@ def vote_by_field(answers: list, needed: int) -> tuple[dict, list]:
             disputed.append(field)
     return vote, disputed
 
-
 def missing_fields(vote: dict, disputed: list) -> list:
     """Polja za koja se verzije slažu da ih nema, a bez njih ne možemo dalje."""
     required = ["customer_id", "action", "service", "start"]
@@ -79,8 +77,7 @@ def build_voting(versions: list, limits=None):
         async def version(state):
             tokens = 0
             try:
-                text, tokens = await asyncio.wait_for(
-                    extractor.extract(state["text"]), limits.call_timeout_s)
+                text, tokens = await asyncio.wait_for(extractor.extract(state["text"]), limits.call_timeout_s)
                 return {"answers": {name: parse_extraction(text)}, "tokens": tokens}
             except Exception as e:                  # verzija nije uspela: gubi se samo njen glas
                 kind = "bad_answer" if isinstance(e, ValueError) else type(e).__name__

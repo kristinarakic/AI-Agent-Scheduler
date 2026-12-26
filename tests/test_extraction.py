@@ -52,6 +52,8 @@ def test_mock_without_faults_is_correct():
     for m in MESSAGES:
         assert extract(MockExtractor(), m) == (m.expected or m.partial), m.id
 
+def test_after_is_dropped_when_time_is_exact():
+    assert parse_extraction(as_text(after="2026-12-15T10:00")) == M01.expected
 
 def test_mock_faults():
     assert extract(MockExtractor(p_half=1), M09)[3] == "2026-12-15T18:30"    # tačno je 17:30

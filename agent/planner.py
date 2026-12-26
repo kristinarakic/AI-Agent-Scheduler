@@ -3,6 +3,9 @@
     START -> guard -> model -> guard -> tools -> guard -> ... -> END
 
 model i tools samo rade i beleže. Jedino guard odlučuje da li se nastavlja.
+Model odlučuje koji alat mu treba, a naš kod ga izvršava i rezultat dodaje u istoriju.
+Posle svakog koraka guard proverava granice: neuspehe, vreme, tokene, ponavljanje i broj koraka.
+Greška ne ruši program, nego se zapiše, a model dobija priliku da pokuša ponovo.
 """
 import asyncio
 import time
@@ -83,8 +86,13 @@ def build_planner(llm, limits=None):
 
     def guard(state):
         decision = state["decision"]
-        repeats = sum(h["ok"] and h["tool"] == decision["tool"] and h["args"] == decision["args"]
-                      for h in state["history"]) if decision else 0
+        repeats = 0
+        if decision:  # ako model traži neki alat
+            for h in state["history"]:  # prođi kroz sve ranije pozive
+                if (h["ok"]  # poziv je uspeo
+                        and h["tool"] == decision["tool"]  # isti alat
+                        and h["args"] == decision["args"]):  # isti podaci
+                    repeats = repeats + 1  # nađen je još jedan isti
 
         if state["answer"] is not None:
             status = "ok"
@@ -154,7 +162,7 @@ def build_planner(llm, limits=None):
     graph.add_edge(START, "guard")
     graph.add_conditional_edges("guard", route, ["model", "tools", END])
     graph.add_edge("model", "guard")
-    graph.add_edge("tools", "guard")
+    graph.add_edge("tools", "guard")    
     return graph.compile()
 
 

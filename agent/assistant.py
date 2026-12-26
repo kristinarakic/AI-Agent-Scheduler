@@ -12,6 +12,7 @@ from typing import TypedDict
 
 from langgraph.graph import END, START, StateGraph
 
+from agent.options import find_options
 from agent.planner import run_planner
 from agent.voting import run_voting
 from domain import db
@@ -24,6 +25,7 @@ class AssistantState(TypedDict):
     disputed: list          # oko čega se verzije nisu složile
     missing: list           # šta u poruci nedostaje
     proposal: dict | None   # predlog planera
+    options: list           # termini koje nudimo klijentu
     status: str             # ok ili razlog zašto smo stali
 
 
@@ -56,10 +58,10 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
        """
         out = await run_voting(versions, state["thread_id"], state["text"], vote_limits)
         status = out["status"]
-        if status == "ok":
-            wanted = out["vote"]["hairdresser_id"]
+        if status in ("ok", "incomplete"):
+            customer, wanted = out["vote"]["customer_id"], out["vote"]["hairdresser_id"]
             with closing(db.connect()) as con:
-                if db.get_customer(con, out["vote"]["customer_id"]) is None:
+                if customer and db.get_customer(con, customer) is None:
                     status = "unknown_customer"
                 elif wanted and db.get_hairdresser(con, wanted) is None:
                     status = "unknown_hairdresser"
@@ -85,21 +87,39 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
             return {"status": "bad_proposal"}
         return {"proposal": out["answer"]}
 
+    def offer(state):
+        """Nema tačnog vremena ili je zauzeto: nudimo slobodne termine."""
+        options = find_options(state["fields"])
+        return {"options": options, "status": "offer" if options else "no_slots"}
+
     def after_extract(state):
-        if state["status"] != "ok" or state["fields"]["action"] == "cancel":
-            return END                      # za otkazivanje ne tražimo nov termin
-        return "plan"
+        fields = state["fields"]
+        if state["status"] == "ok" and fields["action"] != "cancel":
+            return "plan"
+        if (state["status"] == "incomplete" and state["missing"] == ["start"]
+                and fields["after"] and fields["action"] != "cancel"):
+            return "offer"                  # fali samo tačno vreme, npr. "posle 5"
+        return END
+
+    def after_plan(state):
+        if state["status"] == "ok" and state["proposal"]["status"] == "unavailable":
+            return "offer"                  # traženi termin je zauzet
+        return END
 
     graph = StateGraph(AssistantState)
     graph.add_node("extract", extract)
     graph.add_node("plan", plan)
+    graph.add_node("offer", offer)
     graph.add_edge(START, "extract")
-    graph.add_conditional_edges("extract", after_extract, ["plan", END])
-    graph.add_edge("plan", END)
+    # posle koje metode se odlučuje, ko odlučuje, koji ishodi mogu da budu
+    graph.add_conditional_edges("extract", after_extract, ["plan", "offer", END])
+    graph.add_conditional_edges("plan", after_plan, ["offer", END])
+    graph.add_edge("offer", END)
     return graph.compile()
 
 
 async def run_assistant(assistant, thread_id: str, text: str) -> AssistantState:
     return await assistant.ainvoke({
         "thread_id": thread_id, "text": text, "fields": {}, "disputed": [],
-        "missing": [], "proposal": None, "status": "running"})
+        "missing": [], "proposal": None, "status": "running",
+        "missing": [], "proposal": None, "options": [], "status": "running"})

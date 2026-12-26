@@ -47,6 +47,8 @@ async def main():
         print()
         if out["proposal"]:
             print(f"   predlog: {out['proposal']}")
+        for option in out["options"]:
+            print(f"   nudimo:  {option['hairdresser']}, {option['start']}")
 
 
 asyncio.run(main())

@@ -24,7 +24,7 @@ from domain import db
 from messages import MESSAGES
 
 # Isti redosled kao u messages.py
-FIELDS = ("customer_id", "action", "service", "start", "old_start", "hairdresser_id")
+FIELDS = ("customer_id", "action", "service", "start", "old_start", "hairdresser_id", "after")
 
 # ---------------------------------------------------------------------------
 # Provera i normalizacija odgovora
@@ -37,6 +37,7 @@ class Extraction(BaseModel):
     start: str | None
     old_start: str | None = None
     hairdresser_id: str | None = None
+    after: str | None = None            # "posle 5": najranije vreme, tačno se ne zna
 
 
 def parse_extraction(text: str) -> tuple:
@@ -51,13 +52,14 @@ def parse_extraction(text: str) -> tuple:
         with closing(db.connect()) as con:
             if db.get_service(con, e.service) is None:
                 raise ValueError(f"nepoznata usluga '{e.service}'")
-    for value in (e.start, e.old_start):
+    for value in (e.start, e.old_start, e.after):
         if value is not None:
             db.parse_time(value)                 # ValueError ako format nije dobar
 
     customer = e.customer_id.strip().upper() if e.customer_id else None
     hairdresser = e.hairdresser_id.strip().lower() if e.hairdresser_id else None
-    return customer, e.action, e.service, e.start, e.old_start, hairdresser
+    after = e.after if e.start is None else None  # kad se zna tačno vreme, after ne treba
+    return customer, e.action, e.service, e.start, e.old_start, hairdresser, after
 
 # ---------------------------------------------------------------------------
 # Simulirana verzija
@@ -114,6 +116,7 @@ Answer with ONLY one JSON object with these keys:
 "start": "YYYY-MM-DDTHH:MM". The requested time; for cancel, the time of the cancelled appointment
 "old_start": "YYYY-MM-DDTHH:MM". Only for reschedule: the current time of the appointment
 "hairdresser_id": code of the hairdresser the customer asks for. If that name is not in the list, write the name in the nominative
+"after": "YYYY-MM-DDTHH:MM". Only if the message gives a day and an earliest hour instead of an exact time: "tomorrow after 5" means tomorrow at 17:00
 
 Use null for everything the message does not state exactly. NEVER guess.
 For example "after 5" or "in the morning" is not an exact time, so "start" is null."""
