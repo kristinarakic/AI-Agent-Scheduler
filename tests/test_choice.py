@@ -6,6 +6,7 @@ from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
 
 import config
 from agent.assistant import answer_assistant, build_assistant, question_for_customer, run_assistant
+from agent.extraction import MockExtractor
 from agent.llm import MockLLM
 from agent.versions import mock_versions
 from domain import db, seed
@@ -23,14 +24,14 @@ def text_of(message_id):
     return next(m.text for m in MESSAGES if m.id == message_id)
 
 
-def make_assistant(checkpointer=None):
-    return build_assistant(mock_versions(faults=False), MockLLM(), checkpointer=checkpointer)
+def make_assistant(checkpointer=None, versions=None):
+    return build_assistant(versions or mock_versions(faults=False), MockLLM(), checkpointer=checkpointer)
 
 
-def talk(message_id, *answers):
+def talk(message_id, *answers, versions=None):
     """Pošalje poruku, pa redom odgovore. Vraća poslednje stanje."""
     async def run():
-        assistant = make_assistant()
+        assistant = make_assistant(versions=versions)
         out = await run_assistant(assistant, "t", text_of(message_id))
         for answer in answers:
             out = await answer_assistant(assistant, "t", answer)
@@ -46,7 +47,7 @@ def test_system_stops_and_asks():
 def test_choice_becomes_proposal():
     second = talk("M17")["options"][1]
     out = talk("M17", "2")
-    assert (out["status"], question_for_customer(out)) == ("ok", None)
+    assert "Potvrđujete?" in question_for_customer(out)["question"]
     assert out["proposal"]["start"] == second["start"]
     assert out["proposal"]["hairdresser_id"] == second["hairdresser_id"]
 
@@ -63,8 +64,7 @@ def test_unclear_answer_is_asked_again():
 
 def test_answer_without_question_is_rejected():
     with pytest.raises(ValueError):
-        talk("M01", "1")
-
+        talk("M06", "1")         # otkazivanje ništa ne pita
 
 def test_slot_taken_while_waiting_leads_to_new_offer():
     """Dok je klijent razmišljao, neko drugi je zauzeo termin."""
@@ -98,3 +98,39 @@ def test_answer_after_restart(tmp_path):
     asyncio.run(first())
     out = asyncio.run(second())
     assert (out["status"], out["proposal"]["hairdresser_id"]) == ("ok", "jelena")
+
+
+
+# --- potvrda ---------------------------------------------------------------
+def test_confirmed():
+    out = talk("M01", "da")
+    assert (out["status"], out["proposal"]["hairdresser_id"]) == ("confirmed", "marko")
+    assert question_for_customer(out) is None
+
+
+def test_choice_then_confirmation():
+    assert talk("M17", "2", "da")["status"] == "confirmed"
+
+
+def test_rejected():
+    out = talk("M01", "ne")
+    assert (out["status"], out["proposal"]) == ("declined", None)
+
+
+def test_question_is_repeated_until_answer_is_clear():
+    out = talk("M01", "hm", "25:00")
+    assert "Potvrđujete?" in question_for_customer(out)["question"]
+    assert talk("M01", "hm", "da")["status"] == "confirmed"
+
+
+def test_customer_corrects_common_mistake():
+    """M09: sve tri verzije "pola šest" shvate kao 18:30, a klijent ispravi."""
+    wrong = [(f"v{i}", MockExtractor(p_half=1)) for i in range(3)]
+    assert talk("M09", versions=wrong)["proposal"]["start"] == "2026-12-15T18:30"
+    out = talk("M09", "17:30", "da", versions=wrong)
+    assert (out["status"], out["proposal"]["start"]) == ("confirmed", "2026-12-15T17:30")
+
+
+def test_changed_time_outside_hours_has_no_slots():
+    out = talk("M15", "20:45")                            # Jelena tada više ne radi
+    assert (out["status"], question_for_customer(out)) == ("no_slots", None)

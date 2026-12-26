@@ -1,18 +1,21 @@
 """Glavni graf: ceo put jedne poruke.
 
-    START -> extract -> plan -> END          (vreme se ne zna ili nakon plan -> termin je zauzet)
-                |        |  ^
-                |        v  |
-                +---->  offer -> choose     (choose čeka odgovor klijenta)
+    START -> extract -> plan -> confirm -> END
+                |       |  ^       |
+                |       |  +-------+       (klijent hoće drugo vreme)
+                |       v  |
+                +---> offer -> choose      (vreme se ne zna ili je zauzeto)
                 |
-                +----> END                 (poruka nije jasna ili je otkazivanje)
+                +---> END                  (poruka nije jasna ili je otkazivanje)
 
 extract - tri verzije čitaju poruku i glasaju (voting.py)
 plan    - planer traži slobodnog frizera (planner.py)
 offer   - pronalazi slobodne termine (options.py)
 choose  - pauza: klijent bira jedan od njih
+confirm - pauza: klijent potvrđuje, odbija ili menja vreme
 """
 from contextlib import closing
+from datetime import datetime
 from typing import TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
@@ -53,6 +56,21 @@ def check_proposal(fields: dict, proposal: dict) -> str | None:
         slot = db.check_slot(con, proposal["hairdresser_id"], proposal["start"], fields["service"])
     return None if slot["status"] == "free" else f"termin nije slobodan: {slot['status']}"
 
+def confirmation_question(fields: dict, proposal: dict) -> str:
+    """Ponavljamo klijentu sve što smo razumeli, da može da primeti grešku."""
+    with closing(db.connect()) as con:
+        service = db.get_service(con, fields["service"])["name"]
+        hairdresser = db.get_hairdresser(con, proposal["hairdresser_id"])["name"]
+    title = "Pomeranje termina" if fields["action"] == "reschedule" else "Novi termin"
+    return f"{title}: {service}, {db.display_time(proposal['start'])} - {hairdresser}. Potvrđujete?"
+
+
+def parse_hour(answer: str) -> str | None:
+    """'9:30' -> '09:30'. None ako odgovor nije vreme."""
+    try:
+        return datetime.strptime(answer, "%H:%M").strftime("%H:%M")
+    except ValueError:
+        return None
 
 def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None, checkpointer=None):
 
@@ -103,7 +121,8 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         """Pita klijenta i čeka da izabere jedan od ponuđenih termina."""
         # Posle odgovora se funkcija izvršava ispočetka, a interrupt tada vrati odgovor.
         # Zato pre njega ne sme da stoji ništa što ne sme da se ponovi.
-        answer = interrupt({"question": "Koji termin vam odgovara?", "options": state["options"]})
+        answer = interrupt({"question": "Koji termin vam odgovara?", "options": state["options"],
+                            "help": "broj termina, ili 0 ako vam ništa ne odgovara"})
 
         if str(answer).strip() == "0":
             return {"status": "declined"}
@@ -115,6 +134,23 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
                   "hairdresser_id": option["hairdresser_id"], "after": None}
         return {"fields": fields, "missing": [], "options": [], "proposal": None, "status": "ok"}
 
+    def confirm(state):
+        """Pita klijenta da potvrdi predlog: da, ne ili drugo vreme istog dana."""
+        fields, proposal = state["fields"], state["proposal"]
+        answer = interrupt({"question": confirmation_question(fields, proposal), "options": [],
+                            "help": "da, ne, ili drugo vreme istog dana, npr. 18:00"})
+
+        answer = str(answer).strip().lower()
+        if answer == "da":
+            return {"status": "confirmed"}
+        if answer == "ne":
+            return {"status": "declined", "proposal": None}
+        hour = parse_hour(answer)
+        if hour is None:
+            return {"status": "confirm"}    # nerazumljiv odgovor: pitamo ponovo
+        day = fields["start"].split("T")[0]
+        return {"fields": {**fields, "start": f"{day}T{hour}"}, "proposal": None, "status": "ok"}
+
     def after_extract(state):
         fields = state["fields"]
         if state["status"] == "ok" and fields["action"] != "cancel":
@@ -125,9 +161,11 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         return END
 
     def after_plan(state):
-        if state["status"] == "ok" and state["proposal"]["status"] == "unavailable":
+        if state["status"] != "ok":
+            return END                      # planer nije uspeo
+        if state["proposal"]["status"] == "unavailable":
             return "offer"                  # traženi termin je zauzet
-        return END
+        return "confirm"
 
     def after_offer(state):
         return "choose" if state["options"] else END
@@ -135,17 +173,22 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
     def after_choose(state):
         return {"ok": "plan", "offer": "choose", "declined": END}[state["status"]]
 
+    def after_confirm(state):
+        return {"ok": "plan", "confirm": "confirm", "confirmed": END, "declined": END}[state["status"]]
+
     graph = StateGraph(AssistantState)
     graph.add_node("extract", extract)
     graph.add_node("plan", plan)
     graph.add_node("offer", offer)
     graph.add_node("choose", choose)
+    graph.add_node("confirm", confirm)
     graph.add_edge(START, "extract")
     # posle koje metode se odlučuje, ko odlučuje, koji ishodi mogu da budu
     graph.add_conditional_edges("extract", after_extract, ["plan", "offer", END])
-    graph.add_conditional_edges("plan", after_plan, ["offer", END])
+    graph.add_conditional_edges("plan", after_plan, ["offer", "confirm", END])
     graph.add_conditional_edges("offer", after_offer, ["choose", END])
     graph.add_conditional_edges("choose", after_choose, ["plan", "choose", END])
+    graph.add_conditional_edges("confirm", after_confirm, ["plan", "confirm", END])
     return graph.compile(checkpointer=checkpointer or InMemorySaver())
 
 
