@@ -11,6 +11,8 @@ ROOT = Path(__file__).resolve().parent
 
 # Baza domena: frizeri, usluge, kupci, termini. To je "spoljni svet" agenta.
 DOMAIN_DB = ROOT / "domain.db"
+# Sačuvana stanja razgovora (checkpointi)
+CHECKPOINT_DB = ROOT / "checkpoints.db"
 
 # "Današnji" datum za ceo sistem.
 # Fiksiramo ga da bi testovi bili ponovljivi: "sutra" je uvek 2026-12-15,

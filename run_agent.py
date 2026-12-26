@@ -11,6 +11,7 @@ import config
 from agent.assistant import build_assistant, run_assistant
 from agent.llm import MockLLM, RealLLM
 from agent.versions import REAL_MODELS, mock_versions, real_versions
+from domain import db
 from messages import MESSAGES
 
 parser = argparse.ArgumentParser()
@@ -48,7 +49,7 @@ async def main():
         if out["proposal"]:
             print(f"   predlog: {out['proposal']}")
         for option in out["options"]:
-            print(f"   nudimo:  {option['hairdresser']}, {option['start']}")
+            print(f"   nudimo:  {db.display_time(option['start'])} - {option['hairdresser']}")
 
 
 asyncio.run(main())

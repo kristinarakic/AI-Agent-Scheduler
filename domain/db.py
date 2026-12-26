@@ -107,6 +107,12 @@ def format_time(dt: datetime) -> str:
     """datetime -> '2026-12-15T17:00' (bez sekundi, da bi poređenje bilo prosto)"""
     return dt.strftime("%Y-%m-%dT%H:%M")
 
+DAYS = ("ponedeljak", "utorak", "sreda", "četvrtak", "petak", "subota", "nedelja")
+
+def display_time(s: str) -> str:
+    """'2026-12-15T17:30' -> '17:30 (utorak, 15.12.)', za ispis klijentu"""
+    t = parse_time(s)
+    return f"{t:%H:%M} ({DAYS[t.weekday()]}, {t:%d.%m.})"
 
 def overlaps(a_start, a_end, b_start, b_end) -> bool:
     """Dva intervala [start, end) se preklapaju ako jedan počne pre nego što se drugi završi."""

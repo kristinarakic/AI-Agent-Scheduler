@@ -1,16 +1,23 @@
 """Glavni graf: ceo put jedne poruke.
 
-    START -> extract -> plan -> END
-                 |
-                 +-> END   (poruka nije jasna ili ne treba tražiti termin)
+    START -> extract -> plan -> END          (vreme se ne zna ili nakon plan -> termin je zauzet)
+                |        |  ^
+                |        v  |
+                +---->  offer -> choose     (choose čeka odgovor klijenta)
+                |
+                +----> END                 (poruka nije jasna ili je otkazivanje)
 
 extract - tri verzije čitaju poruku i glasaju (voting.py)
 plan    - planer traži slobodnog frizera (planner.py)
+offer   - pronalazi slobodne termine (options.py)
+choose  - pauza: klijent bira jedan od njih
 """
 from contextlib import closing
 from typing import TypedDict
 
+from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
+from langgraph.types import Command, interrupt
 
 from agent.options import find_options
 from agent.planner import run_planner
@@ -47,7 +54,7 @@ def check_proposal(fields: dict, proposal: dict) -> str | None:
     return None if slot["status"] == "free" else f"termin nije slobodan: {slot['status']}"
 
 
-def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None):
+def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None, checkpointer=None):
 
     async def extract(state):
         """Čita poruku i izvlači podatke iz nje.
@@ -92,6 +99,22 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         options = find_options(state["fields"])
         return {"options": options, "status": "offer" if options else "no_slots"}
 
+    def choose(state):
+        """Pita klijenta i čeka da izabere jedan od ponuđenih termina."""
+        # Posle odgovora se funkcija izvršava ispočetka, a interrupt tada vrati odgovor.
+        # Zato pre njega ne sme da stoji ništa što ne sme da se ponovi.
+        answer = interrupt({"question": "Koji termin vam odgovara?", "options": state["options"]})
+
+        if str(answer).strip() == "0":
+            return {"status": "declined"}
+        choices = {str(i): o for i, o in enumerate(state["options"], start=1)}
+        option = choices.get(str(answer).strip())
+        if option is None:
+            return {"status": "offer"}      # nerazumljiv odgovor: pitamo ponovo
+        fields = {**state["fields"], "start": option["start"],
+                  "hairdresser_id": option["hairdresser_id"], "after": None}
+        return {"fields": fields, "missing": [], "options": [], "proposal": None, "status": "ok"}
+
     def after_extract(state):
         fields = state["fields"]
         if state["status"] == "ok" and fields["action"] != "cancel":
@@ -106,20 +129,48 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
             return "offer"                  # traženi termin je zauzet
         return END
 
+    def after_offer(state):
+        return "choose" if state["options"] else END
+
+    def after_choose(state):
+        return {"ok": "plan", "offer": "choose", "declined": END}[state["status"]]
+
     graph = StateGraph(AssistantState)
     graph.add_node("extract", extract)
     graph.add_node("plan", plan)
     graph.add_node("offer", offer)
+    graph.add_node("choose", choose)
     graph.add_edge(START, "extract")
     # posle koje metode se odlučuje, ko odlučuje, koji ishodi mogu da budu
     graph.add_conditional_edges("extract", after_extract, ["plan", "offer", END])
     graph.add_conditional_edges("plan", after_plan, ["offer", END])
-    graph.add_edge("offer", END)
-    return graph.compile()
+    graph.add_conditional_edges("offer", after_offer, ["choose", END])
+    graph.add_conditional_edges("choose", after_choose, ["plan", "choose", END])
+    return graph.compile(checkpointer=checkpointer or InMemorySaver())
+
+
+def thread_config(thread_id: str) -> dict:
+    """Po ovoj oznaci LangGraph zna čije stanje čuva i nastavlja."""
+    return {"configurable": {"thread_id": thread_id}}
 
 
 async def run_assistant(assistant, thread_id: str, text: str) -> AssistantState:
+    """Nova poruka: kreće od početka."""
     return await assistant.ainvoke({
         "thread_id": thread_id, "text": text, "fields": {}, "disputed": [],
-        "missing": [], "proposal": None, "status": "running",
-        "missing": [], "proposal": None, "options": [], "status": "running"})
+        "missing": [], "proposal": None, "options": [], "status": "running"},
+        thread_config(thread_id))
+
+
+async def answer_assistant(assistant, thread_id: str, answer: str) -> AssistantState:
+    """Odgovor klijenta: nastavlja tamo gde je graf stao."""
+    saved = await assistant.aget_state(thread_config(thread_id))
+    if not saved.interrupts:
+        raise ValueError(f"razgovor {thread_id} ne čeka odgovor")
+    return await assistant.ainvoke(Command(resume=answer), thread_config(thread_id))
+
+
+def question_for_customer(out: dict) -> dict | None:
+    """Pitanje na koje se čeka odgovor, ili None ako je graf završio."""
+    waiting = out.get("__interrupt__")
+    return waiting[0].value if waiting else None
