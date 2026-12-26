@@ -134,6 +134,8 @@ def get_hairdresser(con, hairdresser_id: str):
     r = con.execute("SELECT * FROM hairdressers WHERE id = ?", (hairdresser_id.lower(),)).fetchone()
     return dict(r) if r else None
 
+def all_hairdressers(con):
+    return [dict(r) for r in con.execute("SELECT * FROM hairdressers ORDER BY id")]
 
 def hairdressers_for_service(con, code: str):
     q = """SELECT h.* FROM hairdressers h

@@ -11,8 +11,7 @@ from agent.voting import run_voting
 from config import VoteLimits
 from domain import db, seed
 
-GOOD = ("K006", "book", "haircut", "2026-12-15T11:00", None)
-
+GOOD = ("K006", "book", "haircut", "2026-12-15T11:00", None, None)
 
 @pytest.fixture(autouse=True)
 def database(tmp_path, monkeypatch):

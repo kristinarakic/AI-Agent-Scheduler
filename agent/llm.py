@@ -58,7 +58,8 @@ class MockLLM:
         # 1. korak: potraži slobodne termine od traženog vremena
         if "free_slots" not in results:
             return Step(tool="free_slots", tokens=120,
-                        args={"service": request["service"], "day": day, "after": time})
+                        args={"service": request["service"], "day": day, "after": time,
+                              "hairdresser_id": request.get("hairdresser_id")})
 
         slots = results["free_slots"]
         match = next((s for s in slots if s["start"] == request["start"]), None)
@@ -90,6 +91,7 @@ class MockLLM:
 # ---------------------------------------------------------------------------
 SYSTEM = """You plan appointments for a hair salon.
 You get a request with a service and an exact start time.
+If hairdresser_id is not null, the customer wants that hairdresser: propose only them.
 Use the tools to find a hairdresser who is free at that time. Never guess:
 confirm the slot with check_slot before you answer. Call one tool at a time.
 Your final answer is ONLY a JSON object, in one of these two forms:

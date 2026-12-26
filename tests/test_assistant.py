@@ -58,3 +58,36 @@ def test_silent_planner_error_is_caught():
 def test_planner_failure_is_reported():
     out = run("M01", MockLLM(p_error=1))
     assert out["status"] == "planner_too_many_failures"
+
+
+# --- željeni frizer --------------------------------------------------------
+class IgnoresWish(MockLLM):
+    """Planer koji zaboravi kog frizera klijent želi."""
+    async def complete(self, request, history):
+        return await super().complete({**request, "hairdresser_id": None}, history)
+
+
+def test_wanted_hairdresser_is_proposed():
+    out = run("M15")
+    assert (out["status"], out["proposal"]["hairdresser_id"]) == ("ok", "jelena")
+
+
+def test_ignored_wish_is_caught():
+    out = run("M15", IgnoresWish())
+    assert (out["status"], out["proposal"]) == ("bad_proposal", None)
+
+
+def test_unknown_hairdresser_does_not_reach_planner():
+    out = run("M16")
+    assert (out["status"], out["proposal"]) == ("unknown_hairdresser", None)
+
+
+def test_busy_wanted_hairdresser_gives_only_their_slots():
+    con = db.connect()
+    con.execute("""INSERT INTO appointments (customer_id, hairdresser_id, service, start_at, end_at)
+                   VALUES ('K001', 'jelena', 'haircut', '2026-12-17T12:00', '2026-12-17T12:30')""")
+    con.commit()
+    con.close()
+    proposal = run("M15")["proposal"]
+    assert proposal["status"] == "unavailable"
+    assert {a["hairdresser_id"] for a in proposal["alternatives"]} == {"jelena"}

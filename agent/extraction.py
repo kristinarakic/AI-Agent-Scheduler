@@ -24,8 +24,7 @@ from domain import db
 from messages import MESSAGES
 
 # Isti redosled kao u messages.py
-FIELDS = ("customer_id", "action", "service", "start", "old_start")
-
+FIELDS = ("customer_id", "action", "service", "start", "old_start", "hairdresser_id")
 
 # ---------------------------------------------------------------------------
 # Provera i normalizacija odgovora
@@ -37,6 +36,7 @@ class Extraction(BaseModel):
     service: str | None
     start: str | None
     old_start: str | None = None
+    hairdresser_id: str | None = None
 
 
 def parse_extraction(text: str) -> tuple:
@@ -56,8 +56,8 @@ def parse_extraction(text: str) -> tuple:
             db.parse_time(value)                 # ValueError ako format nije dobar
 
     customer = e.customer_id.strip().upper() if e.customer_id else None
-    return customer, e.action, e.service, e.start, e.old_start
-
+    hairdresser = e.hairdresser_id.strip().lower() if e.hairdresser_id else None
+    return customer, e.action, e.service, e.start, e.old_start, hairdresser
 
 # ---------------------------------------------------------------------------
 # Simulirana verzija
@@ -105,6 +105,7 @@ class MockExtractor:
 # ---------------------------------------------------------------------------
 SYSTEM = """You extract data from a message sent to a hair salon. The message is in Serbian.
 Today is {weekday}, {today}. Services (code = name): {services}.
+Hairdressers (code = name): {hairdressers}.
 
 Answer with ONLY one JSON object with these keys:
 "customer_id": customer code such as "K006"
@@ -112,6 +113,7 @@ Answer with ONLY one JSON object with these keys:
 "service": service code
 "start": "YYYY-MM-DDTHH:MM". The requested time; for cancel, the time of the cancelled appointment
 "old_start": "YYYY-MM-DDTHH:MM". Only for reschedule: the current time of the appointment
+"hairdresser_id": code of the hairdresser the customer asks for. If that name is not in the list, write the name in the nominative
 
 Use null for everything the message does not state exactly. NEVER guess.
 For example "after 5" or "in the morning" is not an exact time, so "start" is null."""
@@ -124,7 +126,9 @@ class RealExtractor:
     async def extract(self, text: str) -> tuple[str, int]:
         with closing(db.connect()) as con:
             services = ", ".join(f"{s['code']} = {s['name']}" for s in db.all_services(con))
+            hairdressers = ", ".join(f"{h['id']} = {h['name']}" for h in db.all_hairdressers(con))
         system = SYSTEM.format(today=db.today().isoformat(), services=services,
+                               hairdressers=hairdressers,
                                weekday=db.today().strftime("%A"))
         reply = await self.chat.ainvoke([SystemMessage(system), HumanMessage(text)])
         return reply.text, (reply.usage_metadata or {}).get("total_tokens", 0)
