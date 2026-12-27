@@ -14,6 +14,9 @@ DOMAIN_DB = ROOT / "domain.db"
 # Sačuvana stanja razgovora (checkpointi)
 CHECKPOINT_DB = ROOT / "checkpoints.db"
 
+# Koliko sati čekamo odgovor klijenta pre nego što zatvorimo razgovor
+ANSWER_HOURS = 24
+
 # "Današnji" datum za ceo sistem.
 # Fiksiramo ga da bi testovi bili ponovljivi: "sutra" je uvek 2026-12-15,
 # bez obzira na dan kada pokrećeš program. Za pravi rad stavi None,

@@ -3,9 +3,10 @@ import asyncio
 
 import pytest
 from langgraph.checkpoint.sqlite.aio import AsyncSqliteSaver
+from datetime import datetime, timedelta, timezone
 
 import config
-from agent.assistant import answer_assistant, build_assistant, question_for_customer, run_assistant
+from agent.assistant import (answer_assistant, build_assistant, close_if_expired, question_for_customer, run_assistant)
 from agent.extraction import MockExtractor
 from agent.llm import MockLLM
 from agent.versions import mock_versions
@@ -134,3 +135,36 @@ def test_customer_corrects_common_mistake():
 def test_changed_time_outside_hours_has_no_slots():
     out = talk("M15", "20:45")                            # Jelena tada više ne radi
     assert (out["status"], question_for_customer(out)) == ("no_slots", None)
+
+
+# --- rok za odgovor --------------------------------------------------------
+def wait(message_id, hours, answer=None):
+    """Pošalje poruku, pa posle toliko sati proveri rok ili stigne odgovor."""
+    async def run():
+        assistant = make_assistant()
+        await run_assistant(assistant, "t", text_of(message_id))
+        now = datetime.now(timezone.utc) + timedelta(hours=hours)
+        if answer:
+            return await answer_assistant(assistant, "t", answer, now)
+        return await close_if_expired(assistant, "t", now)
+    return asyncio.run(run())
+
+
+@pytest.mark.parametrize("message_id", ["M17", "M01"])    # M17 čeka izbor, M01 potvrdu
+def test_no_answer_closes_conversation(message_id):
+    out = wait(message_id, hours=25)
+    assert (out["status"], out["proposal"]) == ("expired", None)
+    assert question_for_customer(out) is None
+
+
+def test_conversation_stays_open_before_deadline():
+    assert wait("M01", hours=23) is None
+    assert wait("M01", hours=23, answer="da")["status"] == "confirmed"
+
+
+def test_late_yes_is_not_accepted():
+    assert wait("M01", hours=25, answer="da")["status"] == "expired"
+
+
+def test_nothing_to_close_without_question():
+    assert wait("M06", hours=25) is None

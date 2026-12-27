@@ -15,18 +15,20 @@ choose  - pauza: klijent bira jedan od njih
 confirm - pauza: klijent potvrđuje, odbija ili menja vreme
 """
 from contextlib import closing
-from datetime import datetime
+from datetime import datetime, timedelta, timezone
 from typing import TypedDict
 
 from langgraph.checkpoint.memory import InMemorySaver
 from langgraph.graph import END, START, StateGraph
 from langgraph.types import Command, interrupt
 
+import config
 from agent.options import find_options
 from agent.planner import run_planner
 from agent.voting import run_voting
 from domain import db
 
+NO_ANSWER = "__no_answer__"     # upisujemo umesto odgovora kad rok istekne
 
 class AssistantState(TypedDict):
     thread_id: str          # oznaka razgovora
@@ -123,9 +125,11 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         # Zato pre njega ne sme da stoji ništa što ne sme da se ponovi.
         answer = interrupt({"question": "Koji termin vam odgovara?", "options": state["options"],
                             "help": "broj termina, ili 0 ako vam ništa ne odgovara"})
-
+        if answer == NO_ANSWER:
+            return {"status": "expired", "proposal": None}
         if str(answer).strip() == "0":
             return {"status": "declined"}
+
         choices = {str(i): o for i, o in enumerate(state["options"], start=1)}
         option = choices.get(str(answer).strip())
         if option is None:
@@ -139,6 +143,8 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         fields, proposal = state["fields"], state["proposal"]
         answer = interrupt({"question": confirmation_question(fields, proposal), "options": [],
                             "help": "da, ne, ili drugo vreme istog dana, npr. 18:00"})
+        if answer == NO_ANSWER:
+            return {"status": "expired", "proposal": None}
 
         answer = str(answer).strip().lower()
         if answer == "da":
@@ -171,10 +177,11 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         return "choose" if state["options"] else END
 
     def after_choose(state):
-        return {"ok": "plan", "offer": "choose", "declined": END}[state["status"]]
+        return {"ok": "plan", "offer": "choose", "declined": END, "expired": END}[state["status"]]
 
     def after_confirm(state):
-        return {"ok": "plan", "confirm": "confirm", "confirmed": END, "declined": END}[state["status"]]
+        return {"ok": "plan", "confirm": "confirm", "confirmed": END,
+                "declined": END, "expired": END}[state["status"]]
 
     graph = StateGraph(AssistantState)
     graph.add_node("extract", extract)
@@ -205,8 +212,24 @@ async def run_assistant(assistant, thread_id: str, text: str) -> AssistantState:
         thread_config(thread_id))
 
 
-async def answer_assistant(assistant, thread_id: str, answer: str) -> AssistantState:
-    """Odgovor klijenta: nastavlja tamo gde je graf stao."""
+async def close_if_expired(assistant, thread_id: str, now: datetime | None = None) -> AssistantState | None:
+    """Ako je rok za odgovor prošao, zatvara razgovor. Inače ne radi ništa i vraća None."""
+    saved = await assistant.aget_state(thread_config(thread_id))
+    if not saved.interrupts:
+        return None                         # niko ne čeka odgovor
+    asked_at = datetime.fromisoformat(saved.created_at)
+    now = now or datetime.now(timezone.utc)
+    if now - asked_at <= timedelta(hours=config.ANSWER_HOURS):
+        return None                         # klijent još ima vremena
+    return await assistant.ainvoke(Command(resume=NO_ANSWER), thread_config(thread_id))
+
+
+async def answer_assistant(assistant, thread_id: str, answer: str,
+                           now: datetime | None = None) -> AssistantState:
+    """Odgovor klijenta: nastavlja tamo gde je graf stao, osim ako je rok prošao."""
+    closed = await close_if_expired(assistant, thread_id, now)
+    if closed:
+        return closed
     saved = await assistant.aget_state(thread_config(thread_id))
     if not saved.interrupts:
         raise ValueError(f"razgovor {thread_id} ne čeka odgovor")
