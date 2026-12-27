@@ -65,7 +65,7 @@ def test_unclear_answer_is_asked_again():
 
 def test_answer_without_question_is_rejected():
     with pytest.raises(ValueError):
-        talk("M06", "1")         # otkazivanje ništa ne pita
+        talk("M12", "1")         # otkazivanje ništa ne pita
 
 def test_slot_taken_while_waiting_leads_to_new_offer():
     """Dok je klijent razmišljao, neko drugi je zauzeo termin."""
@@ -167,4 +167,4 @@ def test_late_yes_is_not_accepted():
 
 
 def test_nothing_to_close_without_question():
-    assert wait("M06", hours=25) is None
+    assert wait("M12", hours=25) is None

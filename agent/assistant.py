@@ -31,15 +31,16 @@ from domain import db
 NO_ANSWER = "__no_answer__"     # upisujemo umesto odgovora kad rok istekne
 
 class AssistantState(TypedDict):
-    thread_id: str          # oznaka razgovora
-    text: str               # tekst poruke
-    fields: dict            # izglasani podaci iz poruke
-    disputed: list          # oko čega se verzije nisu složile
-    missing: list           # šta u poruci nedostaje
-    proposal: dict | None   # predlog planera
-    options: list           # termini koje nudimo klijentu
-    intent: dict | None     # šta tačno upisujemo u bazu, zapisano pre upisa
-    status: str             # ok ili razlog zašto smo stali
+    thread_id: str              # oznaka razgovora
+    text: str                   # tekst poruke
+    fields: dict                # izglasani podaci iz poruke
+    disputed: list              # oko čega se verzije nisu složile
+    missing: list               # šta u poruci nedostaje
+    appointment: dict | None    # postojeći termin koji klijent otkazuje
+    proposal: dict | None       # predlog planera
+    options: list               # termini koje nudimo klijentu
+    intent: dict | None         # šta tačno upisujemo u bazu, zapisano pre upisa
+    status: str                 # ok ili razlog zašto smo stali
 
 
 def check_proposal(fields: dict, proposal: dict) -> str | None:
@@ -59,13 +60,20 @@ def check_proposal(fields: dict, proposal: dict) -> str | None:
         slot = db.check_slot(con, proposal["hairdresser_id"], proposal["start"], fields["service"])
     return None if slot["status"] == "free" else f"termin nije slobodan: {slot['status']}"
 
-def confirmation_question(fields: dict, proposal: dict) -> str:
+TITLES = {"book": "Novi termin", "reschedule": "Pomeranje termina", "cancel": "Otkazivanje termina"}
+
+def confirmation_question(state: AssistantState) -> str:
     """Ponavljamo klijentu sve što smo razumeli, da može da primeti grešku."""
+    fields = state["fields"]
+    if fields["action"] == "cancel":
+        hairdresser_id = state["appointment"]["hairdresser_id"]     # termin već postoji
+    else:
+        hairdresser_id = state["proposal"]["hairdresser_id"]
     with closing(db.connect()) as con:
         service = db.get_service(con, fields["service"])["name"]
-        hairdresser = db.get_hairdresser(con, proposal["hairdresser_id"])["name"]
-    title = "Pomeranje termina" if fields["action"] == "reschedule" else "Novi termin"
-    return f"{title}: {service}, {db.display_time(proposal['start'])} - {hairdresser}. Potvrđujete?"
+        hairdresser = db.get_hairdresser(con, hairdresser_id)["name"]
+    return (f"{TITLES[fields['action']]}: {service}, {db.display_time(fields['start'])}"
+            f" - {hairdresser}. Potvrđujete?")
 
 
 def parse_hour(answer: str) -> str | None:
@@ -90,7 +98,7 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
              Vraća izglasane podatke, sporna i nedostajuća polja i status.
        """
         out = await run_voting(versions, state["thread_id"], state["text"], vote_limits)
-        status = out["status"]
+        status, appointment = out["status"], None
         if status in ("ok", "incomplete"):
             customer, wanted = out["vote"]["customer_id"], out["vote"]["hairdresser_id"]
             with closing(db.connect()) as con:
@@ -101,8 +109,14 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
                 elif (status == "ok" and out["vote"]["action"] == "book"
                         and db.find_by_key(con, make_op_key(out["vote"]))):
                     status = "already_booked"
+                elif status == "ok" and out["vote"]["action"] == "cancel":
+                    appointment = db.find_appointment(con, customer, out["vote"]["service"],
+                                                      out["vote"]["start"])
+                    if appointment is None:
+                        status = "no_appointment"
+
         return {"fields": out["vote"], "disputed": out["disputed"],
-                "missing": out["missing"], "status": status}
+                "missing": out["missing"], "appointment": appointment, "status": status}
 
     async def plan(state):
         """ Čita extractovane podatke, pokreće planner i proverava da li je dao ispravan odgovor
@@ -148,10 +162,12 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         return {"fields": fields, "missing": [], "options": [], "proposal": None, "status": "ok"}
 
     def confirm(state):
-        """Pita klijenta da potvrdi predlog: da, ne ili drugo vreme istog dana."""
-        fields, proposal = state["fields"], state["proposal"]
-        answer = interrupt({"question": confirmation_question(fields, proposal), "options": [],
-                            "help": "da, ne, ili drugo vreme istog dana, npr. 18:00"})
+        """Pita klijenta da potvrdi: da, ne ili (osim kod otkazivanja) drugo vreme istog dana."""
+        fields = state["fields"]
+        cancelling = fields["action"] == "cancel"
+        answer = interrupt({"question": confirmation_question(state), "options": [],
+                            "help": "da ili ne" if cancelling
+                            else "da, ne, ili drugo vreme istog dana, npr. 18:00"})
         if answer == NO_ANSWER:
             return {"status": "expired", "proposal": None}
 
@@ -161,7 +177,7 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         if answer == "ne":
             return {"status": "declined", "proposal": None}
         hour = parse_hour(answer)
-        if hour is None:
+        if hour is None or cancelling:
             return {"status": "confirm"}    # nerazumljiv odgovor: pitamo ponovo
         day = fields["start"].split("T")[0]
         return {"fields": {**fields, "start": f"{day}T{hour}"}, "proposal": None, "status": "ok"}
@@ -169,6 +185,8 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
     def save_intent(state):
         """Zapisuje šta ćemo upisati i pod kojim ključem. U bazi još ništa ne menja."""
         fields, proposal = state["fields"], state["proposal"]
+        if fields["action"] == "cancel":
+            return {"intent": {"appointment_id": state["appointment"]["id"]}}
         return {"intent": {"op_key": make_op_key(fields), "customer_id": fields["customer_id"],
                            "hairdresser_id": proposal["hairdresser_id"],
                            "service": fields["service"], "start": proposal["start"]}}
@@ -183,10 +201,18 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
             return {"status": "taken", "proposal": None, "intent": None}
         return {"status": "booked"}
 
+    def cancel(state):
+        """Otkazuje termin u bazi. Sme da se ponovi."""
+        with closing(db.connect()) as con:
+            out = db.cancel_appointment(con, state["intent"])
+        if after_write:
+            after_write()
+        return {"status": out["status"]}
+
     def after_extract(state):
         fields = state["fields"]
-        if state["status"] == "ok" and fields["action"] != "cancel":
-            return "plan"
+        if state["status"] == "ok":
+            return "confirm" if fields["action"] == "cancel" else "plan"
         if (state["status"] == "incomplete" and state["missing"] == ["start"]
                 and fields["after"] and fields["action"] != "cancel"):
             return "offer"                  # fali samo tačno vreme, npr. "posle 5"
@@ -206,10 +232,13 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         return {"ok": "plan", "offer": "choose", "declined": END, "expired": END}[state["status"]]
 
     def after_confirm(state):
-        if state["status"] == "confirmed" and state["fields"]["action"] == "book":
+        if state["status"] == "confirmed" and state["fields"]["action"] in ("book", "cancel"):
             return "save_intent"
         return {"ok": "plan", "confirm": "confirm", "confirmed": END,
                 "declined": END, "expired": END}[state["status"]]
+
+    def after_intent(state):
+        return "cancel" if state["fields"]["action"] == "cancel" else "book"
 
     def after_book(state):
         return "offer" if state["status"] == "taken" else END
@@ -222,14 +251,16 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
     graph.add_node("confirm", confirm)
     graph.add_node("save_intent", save_intent)
     graph.add_node("book", book)
+    graph.add_node("cancel", cancel)
     graph.add_edge(START, "extract")
     # posle koje metode se odlučuje, ko odlučuje, koji ishodi mogu da budu
-    graph.add_conditional_edges("extract", after_extract, ["plan", "offer", END])
+    graph.add_conditional_edges("extract", after_extract, ["plan", "offer", "confirm", END])
     graph.add_conditional_edges("plan", after_plan, ["offer", "confirm", END])
     graph.add_conditional_edges("offer", after_offer, ["choose", END])
     graph.add_conditional_edges("choose", after_choose, ["plan", "choose", END])
     graph.add_conditional_edges("confirm", after_confirm, ["plan", "confirm", "save_intent", END])
-    graph.add_edge("save_intent", "book")
+    graph.add_conditional_edges("save_intent", after_intent, ["book", "cancel"])
+    graph.add_edge("cancel", END)
     graph.add_conditional_edges("book", after_book, ["offer", END])
     return graph.compile(checkpointer=checkpointer or InMemorySaver())
 
@@ -243,7 +274,7 @@ async def run_assistant(assistant, thread_id: str, text: str) -> AssistantState:
     """Nova poruka: kreće od početka."""
     return await assistant.ainvoke({
         "thread_id": thread_id, "text": text, "fields": {}, "disputed": [],
-        "missing": [], "proposal": None, "options": [], "intent": None, "status": "running"},
+        "missing": [], "proposal": None, "options": [], "intent": None, "appointment": None, "status": "running"},
         thread_config(thread_id), durability="sync")
 
 

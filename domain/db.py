@@ -274,6 +274,21 @@ def book_appointment(con, intent: dict) -> dict:
     finally:
         con.rollback()                      # posle commit-a ne radi ništa
 
+def find_appointment(con, customer_id: str, service: str, start: str):
+    """Zakazan termin tog klijenta, ili None ako ga nema."""
+    r = con.execute("""SELECT * FROM appointments WHERE customer_id = ? AND service = ?
+                       AND start_at = ? AND status = 'booked'""",
+                    (customer_id, service, start)).fetchone()
+    return dict(r) if r else None
+
+
+def cancel_appointment(con, intent: dict) -> dict:
+    """Otkazuje termin. Sme da se ponovi: otkazan termin ostaje otkazan."""
+    con.execute("UPDATE appointments SET status = 'cancelled', op_key = NULL WHERE id = ?",
+                (intent["appointment_id"],))
+    con.commit()
+    return {"status": "cancelled"}
+
 # ---------------------------------------------------------------------------
 # Evidencija grešaka
 # ---------------------------------------------------------------------------

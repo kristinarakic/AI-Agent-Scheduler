@@ -129,3 +129,71 @@ def test_resume_needs_interrupted_conversation():
         await resume_assistant(assistant, "M01")          # čeka odgovor, nije pao
     with pytest.raises(ValueError):
         asyncio.run(run())
+
+
+# --- otkazivanje -----------------------------------------------------------
+def conversation(*steps):
+    """steps: ("M06", None) šalje poruku, ("M06", "da") šalje odgovor."""
+    async def run():
+        assistant = make_assistant()
+        for message_id, answer in steps:
+            if answer is None:
+                out = await run_assistant(assistant, message_id, text_of(message_id))
+            else:
+                out = await answer_assistant(assistant, message_id, answer)
+        return out
+    return asyncio.run(run())
+
+
+def test_cancel_asks_first():
+    out = conversation(("M06", None))
+    assert "Otkazivanje termina" in question_for_customer(out)["question"]
+    assert len(appointments("K001")) == 1
+
+
+def test_cancel_after_yes_frees_slot():
+    assert conversation(("M06", None), ("M06", "da"))["status"] == "cancelled"
+    assert appointments("K001") == []
+    con = db.connect()
+    assert db.check_slot(con, "ana", "2026-12-15T17:00", "haircut")["status"] == "free"
+    con.close()
+
+
+@pytest.mark.parametrize("answer", ["ne", "18:00"])       # vreme ovde nije jasan odgovor
+def test_cancel_without_yes_changes_nothing(answer):
+    conversation(("M06", None), ("M06", answer))
+    assert len(appointments("K001")) == 1
+
+
+def test_cancel_again_finds_nothing():
+    out = conversation(("M06", None), ("M06", "da"), ("M06", None))
+    assert (out["status"], question_for_customer(out)) == ("no_appointment", None)
+
+
+def test_crash_during_cancel(tmp_path):
+    path = str(tmp_path / "checkpoints.db")
+
+    async def first():
+        async with AsyncSqliteSaver.from_conn_string(path) as saver:
+            assistant = make_assistant(saver, after_write=crash)
+            await run_assistant(assistant, "M06", text_of("M06"))
+            await answer_assistant(assistant, "M06", "da")
+
+    async def second():
+        async with AsyncSqliteSaver.from_conn_string(path) as saver:
+            return await resume_assistant(make_assistant(saver), "M06")
+
+    with pytest.raises(Crash):
+        asyncio.run(first())
+    assert asyncio.run(second())["status"] == "cancelled"
+    assert appointments("K001") == []
+
+
+def test_cancelled_time_can_be_booked_again():
+    """Posle otkazivanja isti zahtev mora ponovo da prođe."""
+    conversation(("M01", None), ("M01", "da"))
+    con = db.connect()
+    db.cancel_appointment(con, {"appointment_id": appointments("K006")[0]["id"]})
+    con.close()
+    assert conversation(("M01", None), ("M01", "da"))["status"] == "booked"
+    assert len(appointments("K006")) == 1
