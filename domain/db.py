@@ -242,6 +242,39 @@ def free_slots(con, service_code: str, day: date, hairdresser_id: str | None = N
     return result[:limit]
 
 # ---------------------------------------------------------------------------
+# Upis termina
+# ---------------------------------------------------------------------------
+def find_by_key(con, op_key: str):
+    """Termin sa tim ključem operacije, ili None ako još nije upisan."""
+    r = con.execute("SELECT * FROM appointments WHERE op_key = ?", (op_key,)).fetchone()
+    return dict(r) if r else None
+
+
+def book_appointment(con, intent: dict) -> dict:
+    """Upisuje termin tačno jednom, ma koliko puta bila pozvana sa istim ključem.
+
+    Vraća {"status": "booked", "appointment": ...} ili {"status": "taken"}.
+    """
+    con.execute("BEGIN IMMEDIATE")          # dok ne završimo, niko drugi ne može da upisuje
+    try:
+        existing = find_by_key(con, intent["op_key"])
+        if existing:
+            return {"status": "booked", "appointment": existing}
+
+        slot = check_slot(con, intent["hairdresser_id"], intent["start"], intent["service"])
+        if slot["status"] != "free":
+            return {"status": "taken"}
+        con.execute("""INSERT INTO appointments
+                       (op_key, customer_id, hairdresser_id, service, start_at, end_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (intent["op_key"], intent["customer_id"], slot["hairdresser_id"],
+                     intent["service"], slot["start"], slot["end"]))
+        con.commit()
+        return {"status": "booked", "appointment": find_by_key(con, intent["op_key"])}
+    finally:
+        con.rollback()                      # posle commit-a ne radi ništa
+
+# ---------------------------------------------------------------------------
 # Evidencija grešaka
 # ---------------------------------------------------------------------------
 def log_error(thread_id: str, node: str, kind: str, detail: str):

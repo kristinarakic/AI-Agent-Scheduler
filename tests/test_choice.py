@@ -103,14 +103,14 @@ def test_answer_after_restart(tmp_path):
 
 
 # --- potvrda ---------------------------------------------------------------
-def test_confirmed():
+def test_booked():
     out = talk("M01", "da")
-    assert (out["status"], out["proposal"]["hairdresser_id"]) == ("confirmed", "marko")
+    assert (out["status"], out["proposal"]["hairdresser_id"]) == ("booked", "marko")
     assert question_for_customer(out) is None
 
 
 def test_choice_then_confirmation():
-    assert talk("M17", "2", "da")["status"] == "confirmed"
+    assert talk("M17", "2", "da")["status"] == "booked"
 
 
 def test_rejected():
@@ -121,7 +121,7 @@ def test_rejected():
 def test_question_is_repeated_until_answer_is_clear():
     out = talk("M01", "hm", "25:00")
     assert "Potvrđujete?" in question_for_customer(out)["question"]
-    assert talk("M01", "hm", "da")["status"] == "confirmed"
+    assert talk("M01", "hm", "da")["status"] == "booked"
 
 
 def test_customer_corrects_common_mistake():
@@ -129,7 +129,7 @@ def test_customer_corrects_common_mistake():
     wrong = [(f"v{i}", MockExtractor(p_half=1)) for i in range(3)]
     assert talk("M09", versions=wrong)["proposal"]["start"] == "2026-12-15T18:30"
     out = talk("M09", "17:30", "da", versions=wrong)
-    assert (out["status"], out["proposal"]["start"]) == ("confirmed", "2026-12-15T17:30")
+    assert (out["status"], out["proposal"]["start"]) == ("booked", "2026-12-15T17:30")
 
 
 def test_changed_time_outside_hours_has_no_slots():
@@ -159,7 +159,7 @@ def test_no_answer_closes_conversation(message_id):
 
 def test_conversation_stays_open_before_deadline():
     assert wait("M01", hours=23) is None
-    assert wait("M01", hours=23, answer="da")["status"] == "confirmed"
+    assert wait("M01", hours=23, answer="da")["status"] == "booked"
 
 
 def test_late_yes_is_not_accepted():

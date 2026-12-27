@@ -38,6 +38,7 @@ class AssistantState(TypedDict):
     missing: list           # šta u poruci nedostaje
     proposal: dict | None   # predlog planera
     options: list           # termini koje nudimo klijentu
+    intent: dict | None     # šta tačno upisujemo u bazu, zapisano pre upisa
     status: str             # ok ili razlog zašto smo stali
 
 
@@ -74,7 +75,12 @@ def parse_hour(answer: str) -> str | None:
     except ValueError:
         return None
 
-def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None, checkpointer=None):
+def make_op_key(fields: dict) -> str:
+    """Isti zahtev uvek daje isti ključ, bez obzira na kanal i broj pokušaja."""
+    return f"book:{fields['customer_id']}:{fields['service']}:{fields['start']}"
+
+def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None, checkpointer=None, after_write=None):
+    """after_write: funkcija koja se pozove odmah posle upisa u bazu (za simulaciju pada)."""
 
     async def extract(state):
         """Čita poruku i izvlači podatke iz nje.
@@ -92,6 +98,9 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
                     status = "unknown_customer"
                 elif wanted and db.get_hairdresser(con, wanted) is None:
                     status = "unknown_hairdresser"
+                elif (status == "ok" and out["vote"]["action"] == "book"
+                        and db.find_by_key(con, make_op_key(out["vote"]))):
+                    status = "already_booked"
         return {"fields": out["vote"], "disputed": out["disputed"],
                 "missing": out["missing"], "status": status}
 
@@ -157,6 +166,23 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         day = fields["start"].split("T")[0]
         return {"fields": {**fields, "start": f"{day}T{hour}"}, "proposal": None, "status": "ok"}
 
+    def save_intent(state):
+        """Zapisuje šta ćemo upisati i pod kojim ključem. U bazi još ništa ne menja."""
+        fields, proposal = state["fields"], state["proposal"]
+        return {"intent": {"op_key": make_op_key(fields), "customer_id": fields["customer_id"],
+                           "hairdresser_id": proposal["hairdresser_id"],
+                           "service": fields["service"], "start": proposal["start"]}}
+
+    def book(state):
+        """Upisuje termin u bazu. Sme da se ponovi: isti ključ ne pravi drugi termin."""
+        with closing(db.connect()) as con:
+            out = db.book_appointment(con, state["intent"])
+        if after_write:
+            after_write()
+        if out["status"] == "taken":        # neko je bio brži: nudimo druge termine
+            return {"status": "taken", "proposal": None, "intent": None}
+        return {"status": "booked"}
+
     def after_extract(state):
         fields = state["fields"]
         if state["status"] == "ok" and fields["action"] != "cancel":
@@ -180,8 +206,13 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
         return {"ok": "plan", "offer": "choose", "declined": END, "expired": END}[state["status"]]
 
     def after_confirm(state):
+        if state["status"] == "confirmed" and state["fields"]["action"] == "book":
+            return "save_intent"
         return {"ok": "plan", "confirm": "confirm", "confirmed": END,
                 "declined": END, "expired": END}[state["status"]]
+
+    def after_book(state):
+        return "offer" if state["status"] == "taken" else END
 
     graph = StateGraph(AssistantState)
     graph.add_node("extract", extract)
@@ -189,13 +220,17 @@ def build_assistant(versions, planner_llm, vote_limits=None, planner_limits=None
     graph.add_node("offer", offer)
     graph.add_node("choose", choose)
     graph.add_node("confirm", confirm)
+    graph.add_node("save_intent", save_intent)
+    graph.add_node("book", book)
     graph.add_edge(START, "extract")
     # posle koje metode se odlučuje, ko odlučuje, koji ishodi mogu da budu
     graph.add_conditional_edges("extract", after_extract, ["plan", "offer", END])
     graph.add_conditional_edges("plan", after_plan, ["offer", "confirm", END])
     graph.add_conditional_edges("offer", after_offer, ["choose", END])
     graph.add_conditional_edges("choose", after_choose, ["plan", "choose", END])
-    graph.add_conditional_edges("confirm", after_confirm, ["plan", "confirm", END])
+    graph.add_conditional_edges("confirm", after_confirm, ["plan", "confirm", "save_intent", END])
+    graph.add_edge("save_intent", "book")
+    graph.add_conditional_edges("book", after_book, ["offer", END])
     return graph.compile(checkpointer=checkpointer or InMemorySaver())
 
 
@@ -208,8 +243,8 @@ async def run_assistant(assistant, thread_id: str, text: str) -> AssistantState:
     """Nova poruka: kreće od početka."""
     return await assistant.ainvoke({
         "thread_id": thread_id, "text": text, "fields": {}, "disputed": [],
-        "missing": [], "proposal": None, "options": [], "status": "running"},
-        thread_config(thread_id))
+        "missing": [], "proposal": None, "options": [], "intent": None, "status": "running"},
+        thread_config(thread_id), durability="sync")
 
 
 async def close_if_expired(assistant, thread_id: str, now: datetime | None = None) -> AssistantState | None:
@@ -221,7 +256,7 @@ async def close_if_expired(assistant, thread_id: str, now: datetime | None = Non
     now = now or datetime.now(timezone.utc)
     if now - asked_at <= timedelta(hours=config.ANSWER_HOURS):
         return None                         # klijent još ima vremena
-    return await assistant.ainvoke(Command(resume=NO_ANSWER), thread_config(thread_id))
+    return await assistant.ainvoke(Command(resume=NO_ANSWER), thread_config(thread_id), durability="sync")
 
 
 async def answer_assistant(assistant, thread_id: str, answer: str,
@@ -233,7 +268,15 @@ async def answer_assistant(assistant, thread_id: str, answer: str,
     saved = await assistant.aget_state(thread_config(thread_id))
     if not saved.interrupts:
         raise ValueError(f"razgovor {thread_id} ne čeka odgovor")
-    return await assistant.ainvoke(Command(resume=answer), thread_config(thread_id))
+    return await assistant.ainvoke(Command(resume=answer), thread_config(thread_id), durability="sync")
+
+
+async def resume_assistant(assistant, thread_id: str) -> AssistantState:
+    """Posle pada programa: nastavlja od poslednjeg sačuvanog koraka."""
+    saved = await assistant.aget_state(thread_config(thread_id))
+    if not saved.next or saved.interrupts:
+        raise ValueError(f"razgovor {thread_id} nije prekinut")
+    return await assistant.ainvoke(None, thread_config(thread_id), durability="sync")
 
 
 def question_for_customer(out: dict) -> dict | None:
